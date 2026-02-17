@@ -735,16 +735,67 @@ class Pose26(Pose):
             bs = x[0].shape[0]  # batch size
             features = [pose_head[i](x[i]) for i in range(self.nl)]
             preds["kpts"] = torch.cat([kpts_head[i](features[i]).view(bs, self.nk, -1) for i in range(self.nl)], 2)
-            if self.training:
+            if self.training or kpts_sigma_head is not None:
                 preds["kpts_sigma"] = torch.cat(
                     [kpts_sigma_head[i](features[i]).view(bs, self.nk_sigma, -1) for i in range(self.nl)], 2
                 )
         return preds
 
+    def _inference(self, x: dict[str, torch.Tensor]) -> torch.Tensor:
+        """Decode predicted bounding boxes, class probabilities, keypoints, and keypoint sigma values."""
+        preds = Detect._inference(self, x)
+        kpts_decoded = self.kpts_decode(x["kpts"])
+        if "kpts_sigma" in x:
+            sigma_decoded = self.sigma_decode(x["kpts_sigma"])
+            return torch.cat([preds, kpts_decoded, sigma_decoded], dim=1)
+        return torch.cat([preds, kpts_decoded], dim=1)
+
+    def postprocess(self, preds: torch.Tensor) -> torch.Tensor:
+        """Post-process predictions including keypoint sigma values.
+
+        Args:
+            preds (torch.Tensor): Raw predictions with shape (batch_size, num_anchors, 4 + nc + nk [+ nk_sigma]).
+
+        Returns:
+            (torch.Tensor): Processed predictions with shape (batch_size, max_det, 6 + nk [+ nk_sigma]).
+        """
+        extra = preds.shape[-1] - 4 - self.nc - self.nk
+        if extra > 0:
+            boxes, scores, kpts, sigma = preds.split([4, self.nc, self.nk, extra], dim=-1)
+        else:
+            boxes, scores, kpts = preds.split([4, self.nc, self.nk], dim=-1)
+            sigma = None
+        scores, conf, idx = self.get_topk_index(scores, self.max_det)
+        boxes = boxes.gather(dim=1, index=idx.repeat(1, 1, 4))
+        kpts = kpts.gather(dim=1, index=idx.repeat(1, 1, self.nk))
+        parts = [boxes, scores, conf, kpts]
+        if sigma is not None:
+            sigma = sigma.gather(dim=1, index=idx.repeat(1, 1, extra))
+            parts.append(sigma)
+        return torch.cat(parts, dim=-1)
+
+    def sigma_decode(self, sigma: torch.Tensor) -> torch.Tensor:
+        """Decode sigma predictions to pixel-space uncertainty values.
+
+        Applies sigmoid to get sigma in (0, 1), then scales by stride to convert to pixel space.
+
+        Args:
+            sigma (torch.Tensor): Raw sigma predictions, shape (bs, nk_sigma, num_anchors).
+
+        Returns:
+            (torch.Tensor): Decoded sigma in pixel space, shape (bs, nk_sigma, num_anchors).
+        """
+        y = sigma.clone()
+        y = y.sigmoid()
+        # Scale by stride: sigma_x and sigma_y alternate per keypoint
+        y[:, 0::2] = y[:, 0::2] * self.strides
+        y[:, 1::2] = y[:, 1::2] * self.strides
+        return y
+
     def fuse(self) -> None:
-        """Remove the one2many head for inference optimization."""
+        """Remove the one2many head for inference optimization, keeping sigma heads for uncertainty estimation."""
         super().fuse()
-        self.cv4_kpts = self.cv4_sigma = self.flow_model = self.one2one_cv4_sigma = None
+        self.cv4_kpts = self.cv4_sigma = self.flow_model = None
 
     def kpts_decode(self, kpts: torch.Tensor) -> torch.Tensor:
         """Decode keypoints from predictions."""

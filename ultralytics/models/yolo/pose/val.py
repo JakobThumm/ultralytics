@@ -128,8 +128,10 @@ class PoseValidator(DetectionValidator):
             task-specific data beyond basic detection.
         """
         preds = super().postprocess(preds)
+        nk = self.kpt_shape[0] * self.kpt_shape[1]  # total keypoint values (e.g. 17*3=51)
         for pred in preds:
-            pred["keypoints"] = pred.pop("extra").view(-1, *self.kpt_shape)  # remove extra if exists
+            extra = pred.pop("extra")
+            pred["keypoints"] = extra[:, :nk].view(-1, *self.kpt_shape)
         return preds
 
     def _prepare_batch(self, si: int, batch: dict[str, Any]) -> dict[str, Any]:

@@ -57,9 +57,23 @@ class PosePredictor(DetectionPredictor):
                 keypoints.
         """
         result = super().construct_result(pred, img, orig_img, img_path)
+        nk = self.model.nk  # total keypoint values (e.g. 17*3=51)
         # Extract keypoints from prediction and reshape according to model's keypoint shape
-        pred_kpts = pred[:, 6:].view(pred.shape[0], *self.model.kpt_shape)
+        pred_kpts = pred[:, 6 : 6 + nk].view(pred.shape[0], *self.model.kpt_shape)
         # Scale keypoints coordinates to match the original image dimensions
         pred_kpts = ops.scale_coords(img.shape[2:], pred_kpts, orig_img.shape)
         result.update(keypoints=pred_kpts)
+
+        # Extract sigma (uncertainty) values if present
+        if pred.shape[1] > 6 + nk:
+            nk_sigma = pred.shape[1] - 6 - nk
+            n_kpts = self.model.kpt_shape[0]
+            pred_sigma = pred[:, 6 + nk :].view(pred.shape[0], n_kpts, 2)  # (N, 17, 2)
+            # Scale sigma to original image space (divide by gain, no padding offset)
+            img1_h, img1_w = img.shape[2:]
+            img0_h, img0_w = orig_img.shape[:2]
+            gain = min(img1_h / img0_h, img1_w / img0_w)
+            pred_sigma /= gain
+            result.kpts_sigma = pred_sigma
+
         return result
