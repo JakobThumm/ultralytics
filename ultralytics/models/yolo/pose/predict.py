@@ -57,7 +57,8 @@ class PosePredictor(DetectionPredictor):
                 keypoints.
         """
         result = super().construct_result(pred, img, orig_img, img_path)
-        nk = self.model.nk  # total keypoint values (e.g. 17*3=51)
+        # AutoBackend exposes kpt_shape but not nk directly; derive nk from it
+        nk = self.model.kpt_shape[0] * self.model.kpt_shape[1]  # e.g. 17*3=51
         # Extract keypoints from prediction and reshape according to model's keypoint shape
         pred_kpts = pred[:, 6 : 6 + nk].view(pred.shape[0], *self.model.kpt_shape)
         # Scale keypoints coordinates to match the original image dimensions
